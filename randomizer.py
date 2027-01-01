@@ -376,7 +376,45 @@ class WeaponObject(ItemMixin):
             self.set_bit('momo', True)
 
 
-class ArmorObject(ItemMixin): pass
+class ArmorObject(ItemMixin):
+    BODY_ARMOR = 4  # equip_type (2 = shield, 3 = helmet)
+    # McNeil, Wyndia Armor, Rhapala. Contest shops (0x0a-0x0c) are lost after
+    # the contest. Genmel (0x06) is omitted in case it is one of those too.
+    EARLY_SHOPS = (0x00, 0x03, 0x0d)
+    FALLBACK_SHOP = 0x03
+    FALLBACK_ARMOR = 0x02  # LeatherArmor; Ryu can equip it in vanilla
+
+    @classmethod
+    def guarantee_ryu_armor(cls):
+        # The game can softlock if Ryu has no body armor at Rhapala, so make
+        # sure that a shop there or earlier sells something he can wear.
+        if 'equipanything' in get_activated_codes():
+            return
+
+        candidates = [
+            i for index in cls.EARLY_SHOPS for i in ShopObject.get(index).items
+            if isinstance(i, cls) and i.equip_type == cls.BODY_ARMOR]
+        if any(i.get_bit('ryu') for i in candidates):
+            return
+
+        equip_randomized = EquipmentObject.flag in get_flags()
+        if candidates and equip_randomized:
+            chosen = min(candidates, key=lambda i: (i.price, i.index))
+        else:
+            chosen = cls.get(cls.FALLBACK_ARMOR)
+            ShopObject.get(cls.FALLBACK_SHOP).force_stock(chosen)
+
+        if equip_randomized:
+            chosen.set_bit('ryu', True)
+        assert chosen.get_bit('ryu')
+
+    @classmethod
+    def full_cleanup(cls):
+        # Shop stock is final once every object has been precleaned.
+        cls.guarantee_ryu_armor()
+        super().full_cleanup()
+
+
 class AccessoryObject(ItemMixin): pass
 
 
@@ -685,6 +723,19 @@ class ShopObject(TableObject):
             (i.index << 8) | self.item_type_from_item(i) for i in items]
         assert self.items == items
 
+    def force_stock(self, item):
+        items = [i for i in self.items if i.index > 0]
+        if item in items:
+            return
+        if len(items) >= len(self.old_data['item_type_item_indexes']):
+            armors = [i for i in items if isinstance(i, ArmorObject)]
+            if armors:
+                to_remove = min(armors, key=lambda i: (i.price, i.index))
+            else:
+                to_remove = items[-1]
+            items.remove(to_remove)
+        self.set_items(items + [item])
+
     @classproperty
     def item_pools(self):
         if hasattr(ShopObject, '_item_pools'):
@@ -985,6 +1036,11 @@ class BaseStatsObject(NameMixin):
     randomselect_attributes = [
         'surprise_chance', 'reprisal_chance', 'critical_chance',
         'evasion', 'accuracy']
+
+    @classproperty
+    def after_order(self):
+        # Starting gear is validated against final armor equipability.
+        return [ArmorObject]
 
     def __repr__(self):
         stats = ['hp', 'ap', 'pwr', 'dfn', 'agi', 'int']
